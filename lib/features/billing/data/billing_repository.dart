@@ -90,8 +90,22 @@ class BillingRepository {
 
   Future<void> restorePurchases() => _store.restorePurchases();
 
-  Future<bool> startPurchase(BillingStoreProduct item) async {
-    final purchaseParam = PurchaseParam(productDetails: item.storeProduct);
+  Future<bool> startPurchase(
+    BillingStoreProduct item, {
+    String? accountId,
+  }) async {
+    // Android'de obfuscatedAccountId olarak Google'a gider; sunucu doğrulamada
+    // satın almanın bu hesaba ait olduğunu teyit eder.
+    final normalizedAccountId = accountId?.trim();
+    final purchaseParam = PurchaseParam(
+      productDetails: item.storeProduct,
+      applicationUserName:
+          platformKey == 'android' &&
+              normalizedAccountId != null &&
+              normalizedAccountId.isNotEmpty
+          ? normalizedAccountId
+          : null,
+    );
 
     if (item.catalogProduct.consumable) {
       return _store.buyConsumable(

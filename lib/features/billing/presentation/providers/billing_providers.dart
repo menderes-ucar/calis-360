@@ -69,8 +69,10 @@ class BillingState {
 
 final billingControllerProvider =
     StateNotifierProvider<BillingController, BillingState>((ref) {
+      final auth = ref.watch(firebaseAuthProvider);
       final controller = BillingController(
         ref.watch(billingRepositoryProvider),
+        currentUid: () => auth.currentUser?.uid,
       );
 
       ref.onDispose(controller.dispose);
@@ -79,7 +81,11 @@ final billingControllerProvider =
     });
 
 class BillingController extends StateNotifier<BillingState> {
-  BillingController(this._repository) : super(const BillingState()) {
+  BillingController(
+    this._repository, {
+    required String? Function() currentUid,
+  }) : _currentUid = currentUid,
+       super(const BillingState()) {
     _purchaseSubscription = _repository.purchaseStream.listen(
       _handlePurchaseUpdates,
       onError: (Object error, StackTrace stackTrace) {
@@ -92,6 +98,20 @@ class BillingController extends StateNotifier<BillingState> {
   }
 
   final BillingRepository _repository;
+  final String? Function() _currentUid;
+
+  // Oturum açılmadan gelen satın alma güncellemeleri (örn. uygulama açılışında
+  // StoreKit'in yenileme teslimi) kullanıcı girişinden sonra işlenir.
+  final List<PurchaseDetails> _deferredPurchases = <PurchaseDetails>[];
+
+  // Android açılış senkronu sırasında "zaten doğrulanmış" bildirimleri gizlenir.
+  DateTime? _silentUntil;
+  bool _autoSyncDone = false;
+
+  bool get _isSilent {
+    final until = _silentUntil;
+    return until != null && DateTime.now().isBefore(until);
+  }
 
   StreamSubscription<List<PurchaseDetails>>? _purchaseSubscription;
 
@@ -121,11 +141,40 @@ class BillingController extends StateNotifier<BillingState> {
         products: products,
         clearError: true,
       );
+
+      _flushDeferredPurchases();
+      unawaited(_autoSyncAndroidSubscription(storeAvailable));
     } catch (error) {
       state = state.copyWith(
         loading: false,
         error: 'Ödeme bilgileri yüklenemedi: $error',
       );
+    }
+  }
+
+  void _flushDeferredPurchases() {
+    if (_deferredPurchases.isEmpty || _currentUid() == null) return;
+    final pending = List<PurchaseDetails>.of(_deferredPurchases);
+    _deferredPurchases.clear();
+    for (final purchase in pending) {
+      unawaited(_processPurchase(purchase));
+    }
+  }
+
+  /// Android'de abonelik yenilemeleri mağazadan otomatik teslim edilmez.
+  /// Oturum başına bir kez sessizce sahip olunan satın almaları sorgulayıp
+  /// sunucuya doğrulatır; böylece yenilenen abonelik süresi güncellenir.
+  Future<void> _autoSyncAndroidSubscription(bool storeAvailable) async {
+    if (_autoSyncDone || !storeAvailable) return;
+    if (_repository.platformKey != 'android') return;
+    if (_currentUid() == null) return;
+    _autoSyncDone = true;
+
+    _silentUntil = DateTime.now().add(const Duration(seconds: 30));
+    try {
+      await _repository.restorePurchases();
+    } catch (error) {
+      debugPrint('[BILLING] Silent Android sync failed: $error');
     }
   }
 
@@ -175,7 +224,10 @@ class BillingController extends StateNotifier<BillingState> {
     try {
       state = state.copyWith(clearError: true, clearMessage: true);
 
-      final started = await _repository.startPurchase(item);
+      final started = await _repository.startPurchase(
+        item,
+        accountId: _currentUid(),
+      );
 
       if (!started) {
         state = state.copyWith(error: 'Satın alma akışı başlatılamadı.');
@@ -205,13 +257,29 @@ class BillingController extends StateNotifier<BillingState> {
     state = state.copyWith(pendingPurchases: snapshots);
 
     for (final purchase in purchases) {
+      if (_currentUid() == null &&
+          (purchase.status == PurchaseStatus.purchased ||
+              purchase.status == PurchaseStatus.restored)) {
+        _deferredPurchases.add(purchase);
+        continue;
+      }
       unawaited(_processPurchase(purchase));
+    }
+  }
+
+  Future<void> _finishIfPending(PurchaseDetails purchase) async {
+    if (!purchase.pendingCompletePurchase) return;
+    try {
+      await _repository.completePurchase(purchase);
+    } catch (error) {
+      debugPrint('[BILLING] completePurchase failed: $error');
     }
   }
 
   Future<void> _processPurchase(PurchaseDetails purchase) async {
     switch (purchase.status) {
       case PurchaseStatus.pending:
+        if (_isSilent && purchase.status == PurchaseStatus.pending) return;
         state = state.copyWith(
           message: 'Satın alma mağaza tarafından işleniyor.',
           clearError: true,
@@ -219,6 +287,8 @@ class BillingController extends StateNotifier<BillingState> {
         return;
 
       case PurchaseStatus.error:
+        // Başarısız StoreKit işlemleri kapatılmazsa kuyrukta kalır.
+        await _finishIfPending(purchase);
         state = state.copyWith(
           error:
               purchase.error?.message ??
@@ -228,6 +298,7 @@ class BillingController extends StateNotifier<BillingState> {
         return;
 
       case PurchaseStatus.canceled:
+        await _finishIfPending(purchase);
         state = state.copyWith(
           message: 'Satın alma iptal edildi.',
           clearError: true,
@@ -242,6 +313,7 @@ class BillingController extends StateNotifier<BillingState> {
   }
 
   Future<void> _verifyAndCompletePurchase(PurchaseDetails purchase) async {
+    final silent = _isSilent && purchase.status == PurchaseStatus.restored;
     final isApple = defaultTargetPlatform == TargetPlatform.iOS ||
         defaultTargetPlatform == TargetPlatform.macOS;
 
@@ -275,10 +347,12 @@ class BillingController extends StateNotifier<BillingState> {
     }
 
     try {
-      state = state.copyWith(
-        message: 'Satın alma güvenli şekilde doğrulanıyor...',
-        clearError: true,
-      );
+      if (!silent) {
+        state = state.copyWith(
+          message: 'Satın alma güvenli şekilde doğrulanıyor...',
+          clearError: true,
+        );
+      }
 
       final result = isApple
           ? await _repository.verifyApplePurchase(
@@ -302,6 +376,18 @@ class BillingController extends StateNotifier<BillingState> {
 
       // Backend başarılı olduktan sonra satın alma artık başarısız sayılmamalı.
       // Dönen güncel bakiyeyi ekrana hemen yansıt.
+      final subscriptionResult = result['subscription'];
+      final subscriptionActive = subscriptionResult is Map
+          ? subscriptionResult['active'] == true
+          : true;
+      final successMessage = (silent && replay)
+          ? null
+          : _successMessage(
+              purchase.productID,
+              replay: replay,
+              subscriptionActive: subscriptionActive,
+            );
+
       final returnedBalance = (result['creditBalance'] as num?)?.toInt();
       final currentStatus = state.status;
       if (returnedBalance != null && currentStatus != null) {
@@ -310,12 +396,12 @@ class BillingController extends StateNotifier<BillingState> {
             creditBalance: returnedBalance,
             subscription: currentStatus.subscription,
           ),
-          message: _successMessage(purchase.productID, replay: replay),
+          message: successMessage,
           clearError: true,
         );
       } else {
         state = state.copyWith(
-          message: _successMessage(purchase.productID, replay: replay),
+          message: successMessage,
           clearError: true,
         );
       }
@@ -339,7 +425,7 @@ class BillingController extends StateNotifier<BillingState> {
         final refreshedStatus = await _repository.getMyStatus();
         state = state.copyWith(
           status: refreshedStatus,
-          message: _successMessage(purchase.productID, replay: replay),
+          message: successMessage,
           clearError: true,
         );
       } catch (error) {
@@ -349,16 +435,24 @@ class BillingController extends StateNotifier<BillingState> {
         );
       }
     } catch (error) {
-      state = state.copyWith(
-        error: 'Satın alma doğrulanamadı: $error',
-        clearMessage: true,
-      );
+      if (!silent) {
+        state = state.copyWith(
+          error: 'Satın alma doğrulanamadı: $error',
+          clearMessage: true,
+        );
+      } else {
+        debugPrint('[BILLING] Silent sync verification failed: $error');
+      }
     } finally {
       _processingPurchases.remove(processingKey);
     }
   }
 
-  String _successMessage(String storeProductId, {required bool replay}) {
+  String _successMessage(
+    String storeProductId, {
+    required bool replay,
+    bool subscriptionActive = true,
+  }) {
     final catalog = state.catalog;
 
     BillingCatalogProduct? product;
@@ -381,7 +475,9 @@ class BillingController extends StateNotifier<BillingState> {
     }
 
     if (product?.type == BillingProductType.subscription) {
-      return 'Premium üyeliğin etkinleştirildi.';
+      return subscriptionActive
+          ? 'Premium üyeliğin etkinleştirildi.'
+          : 'Bu abonelik süresi dolmuş; Premium etkinleştirilmedi.';
     }
 
     return 'Satın alma başarıyla doğrulandı.';

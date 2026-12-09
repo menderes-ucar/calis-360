@@ -1,5 +1,9 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:url_launcher/url_launcher.dart';
+
+import '../../../../core/config/legal_links.dart';
 
 import '../../domain/billing_models.dart';
 import '../providers/billing_providers.dart';
@@ -152,9 +156,84 @@ class _BillingScreenState extends ConsumerState<BillingScreen> {
                 textAlign: TextAlign.center,
               ),
             ],
+            const SizedBox(height: 18),
+            const _SubscriptionLegalFooter(),
           ],
         ),
       ),
+    );
+  }
+}
+
+Future<void> _openExternal(BuildContext context, String url) async {
+  final uri = Uri.tryParse(url);
+  var opened = false;
+  if (uri != null) {
+    try {
+      opened = await launchUrl(uri, mode: LaunchMode.externalApplication);
+    } catch (_) {
+      opened = false;
+    }
+  }
+  if (!opened && context.mounted) {
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(const SnackBar(content: Text('Bağlantı açılamadı.')));
+  }
+}
+
+class _SubscriptionLegalFooter extends StatelessWidget {
+  const _SubscriptionLegalFooter();
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isApple = defaultTargetPlatform == TargetPlatform.iOS ||
+        defaultTargetPlatform == TargetPlatform.macOS;
+    final manageUrl = isApple
+        ? AppLegalLinks.appleManageSubscriptionsUrl
+        : AppLegalLinks.googleManageSubscriptionsUrl;
+    final storeName = isApple ? 'App Store' : 'Google Play';
+    final muted = theme.textTheme.bodySmall?.copyWith(
+      color: theme.colorScheme.onSurfaceVariant,
+      height: 1.4,
+    );
+
+    return Column(
+      children: [
+        Text(
+          'Premium abonelikler, seçtiğin dönem (aylık veya yıllık) boyunca '
+          'geçerlidir ve dönem bitiminden en az 24 saat önce iptal edilmezse '
+          'aynı ücretle otomatik olarak yenilenir. Ödeme, satın alma onayında '
+          '$storeName hesabından tahsil edilir. Aboneliğini istediğin zaman '
+          '$storeName hesap ayarlarından yönetebilir veya iptal edebilirsin. '
+          'AI kredi paketleri tek seferlik satın alımlardır ve yenilenmez.',
+          textAlign: TextAlign.center,
+          style: muted,
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          alignment: WrapAlignment.center,
+          spacing: 4,
+          children: [
+            TextButton(
+              onPressed: () => _openExternal(context, manageUrl),
+              child: const Text('Aboneliği Yönet'),
+            ),
+            TextButton(
+              onPressed: () =>
+                  _openExternal(context, AppLegalLinks.termsOfUseUrl),
+              child: const Text('Kullanım Koşulları'),
+            ),
+            if (AppLegalLinks.privacyPolicyUrl.isNotEmpty)
+              TextButton(
+                onPressed: () =>
+                    _openExternal(context, AppLegalLinks.privacyPolicyUrl),
+                child: const Text('Gizlilik Politikası'),
+              ),
+          ],
+        ),
+      ],
     );
   }
 }
@@ -318,6 +397,13 @@ class _ProductCard extends ConsumerWidget {
     final catalog = item.catalogProduct;
     final product = item.storeProduct;
     final isSubscription = catalog.type == BillingProductType.subscription;
+    final premiumActive = ref
+            .watch(billingControllerProvider)
+            .status
+            ?.subscription
+            .active ==
+        true;
+    final lockedBySubscription = isSubscription && premiumActive;
 
     final title = isSubscription
         ? (catalog.period == 'P1Y' ? 'Premium Yıllık' : 'Premium Aylık')
@@ -325,8 +411,8 @@ class _ProductCard extends ConsumerWidget {
 
     final subtitle = isSubscription
         ? (catalog.period == 'P1Y'
-              ? '12 aylık Premium erişim.'
-              : 'Aylık Premium erişim.')
+              ? '12 aylık Premium erişim • otomatik yenilenir.'
+              : 'Aylık Premium erişim • otomatik yenilenir.')
         : 'AI soru çözümünde kullanılacak ${catalog.credits ?? 0} ek kredi.';
 
     return Card(
@@ -381,9 +467,15 @@ class _ProductCard extends ConsumerWidget {
             ),
             const SizedBox(width: 8),
             FilledButton(
-              onPressed: () =>
-                  ref.read(billingControllerProvider.notifier).buy(item),
-              child: Text(storePurchasesEnabled ? 'Satın Al' : 'Hazır'),
+              onPressed: lockedBySubscription
+                  ? null
+                  : () =>
+                        ref.read(billingControllerProvider.notifier).buy(item),
+              child: Text(
+                lockedBySubscription
+                    ? 'Aktif'
+                    : (storePurchasesEnabled ? 'Satın Al' : 'Hazır'),
+              ),
             ),
           ],
         ),

@@ -5,6 +5,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_tts/flutter_tts.dart';
+import 'package:just_audio/just_audio.dart';
 
 import '../../../../core/widgets/async_state_view.dart';
 import '../../../billing/presentation/providers/billing_providers.dart';
@@ -97,7 +98,10 @@ class _TopicBody extends ConsumerWidget {
         _TopicHero(topic: topic),
         const SizedBox(height: 4),
         if (!topic.isPublished) const _DraftNotice(),
-        _AudioPreviewCard(topic: topic),
+        _AudioPreviewCard(
+          topic: topic,
+          personalSummary: personalSummary.valueOrNull,
+        ),
         if (topic.learningObjectives.isNotEmpty)
           _SectionCard(
             icon: Icons.track_changes_rounded,
@@ -269,80 +273,16 @@ class _SummaryCard extends ConsumerWidget {
       return;
     }
 
-    final controller = TextEditingController(
-      text: personalSummary ?? topic.summary,
-    );
-
     final action = await showModalBottomSheet<String>(
       context: context,
       isScrollControlled: true,
+      useSafeArea: true,
       backgroundColor: Colors.white,
-      builder: (sheetContext) {
-        return Padding(
-          padding: EdgeInsets.fromLTRB(
-            20,
-            18,
-            20,
-            MediaQuery.viewInsetsOf(sheetContext).bottom + 20,
-          ),
-          child: SafeArea(
-            top: false,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  'Kendi özetin',
-                  style: TextStyle(fontSize: 20, fontWeight: FontWeight.w900),
-                ),
-                const SizedBox(height: 6),
-                const Text(
-                  'Bu değişiklik yalnızca senin hesabında görünür. '
-                  'Orijinal konu içeriği değişmez.',
-                ),
-                const SizedBox(height: 16),
-                TextField(
-                  controller: controller,
-                  minLines: 7,
-                  maxLines: 14,
-                  decoration: const InputDecoration(
-                    hintText: 'Kendi çalışma özetini yaz...',
-                    filled: true,
-                    fillColor: Colors.white,
-                    border: OutlineInputBorder(),
-                  ),
-                ),
-                const SizedBox(height: 14),
-                Row(
-                  children: [
-                    if (personalSummary != null)
-                      TextButton(
-                        onPressed: () {
-                          Navigator.pop(sheetContext, 'reset');
-                        },
-                        child: const Text('Orijinale dön'),
-                      ),
-                    const Spacer(),
-                    FilledButton(
-                      style: FilledButton.styleFrom(
-                        backgroundColor: _primary,
-                        foregroundColor: Colors.white,
-                      ),
-                      onPressed: () {
-                        Navigator.pop(sheetContext, 'save:${controller.text}');
-                      },
-                      child: const Text('Kaydet'),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          ),
-        );
-      },
+      builder: (_) => _NoteEditorSheet(
+        initialText: personalSummary ?? topic.summary,
+        canReset: personalSummary != null,
+      ),
     );
-
-    controller.dispose();
 
     if (action == null || !context.mounted) {
       return;
@@ -421,6 +361,101 @@ class _SummaryCard extends ConsumerWidget {
   }
 }
 
+/// Not düzenleme paneli. TextEditingController'ı kendi State'i yönetir; böylece
+/// panel kapanma animasyonundayken controller erken dispose edilmez.
+class _NoteEditorSheet extends StatefulWidget {
+  const _NoteEditorSheet({
+    required this.initialText,
+    required this.canReset,
+  });
+
+  final String initialText;
+  final bool canReset;
+
+  @override
+  State<_NoteEditorSheet> createState() => _NoteEditorSheetState();
+}
+
+class _NoteEditorSheetState extends State<_NoteEditorSheet> {
+  late final TextEditingController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = TextEditingController(text: widget.initialText);
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: EdgeInsets.fromLTRB(
+        20,
+        18,
+        20,
+        MediaQuery.viewInsetsOf(context).bottom + 20,
+      ),
+      child: SafeArea(
+        top: false,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Kendi özetin',
+                style: TextStyle(fontSize: 20, fontWeight: FontWeight.w900),
+              ),
+              const SizedBox(height: 6),
+              const Text(
+                'Bu değişiklik yalnızca senin hesabında görünür. '
+                'Orijinal konu içeriği değişmez.',
+              ),
+              const SizedBox(height: 16),
+              TextField(
+                controller: _controller,
+                minLines: 5,
+                maxLines: 10,
+                decoration: const InputDecoration(
+                  hintText: 'Kendi çalışma özetini yaz...',
+                  filled: true,
+                  fillColor: Colors.white,
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 14),
+              Row(
+                children: [
+                  if (widget.canReset)
+                    TextButton(
+                      onPressed: () => Navigator.pop(context, 'reset'),
+                      child: const Text('Orijinale dön'),
+                    ),
+                  const Spacer(),
+                  FilledButton(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: _primary,
+                      foregroundColor: Colors.white,
+                    ),
+                    onPressed: () =>
+                        Navigator.pop(context, 'save:${_controller.text}'),
+                    child: const Text('Kaydet'),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _PersonalBadge extends StatelessWidget {
   const _PersonalBadge();
 
@@ -443,9 +478,10 @@ class _PersonalBadge extends StatelessWidget {
 }
 
 class _AudioPreviewCard extends ConsumerStatefulWidget {
-  const _AudioPreviewCard({required this.topic});
+  const _AudioPreviewCard({required this.topic, this.personalSummary});
 
   final StudyTopic topic;
+  final String? personalSummary;
 
   @override
   ConsumerState<_AudioPreviewCard> createState() {
@@ -455,6 +491,19 @@ class _AudioPreviewCard extends ConsumerStatefulWidget {
 
 class _AudioPreviewCardState extends ConsumerState<_AudioPreviewCard> {
   late final FlutterTts _tts;
+
+  // Sunucudan mp3 bağlantısı gelirse kayıtlı ses çalınır; gelmezse TTS.
+  AudioPlayer? _player;
+  StreamSubscription<PlayerState>? _playerSub;
+  bool _usingFile = false;
+
+  // Su an okunan metin (ders anlatimi ya da kullanicinin kendi notu).
+  bool _personalMode = false;
+  String _activeText = '';
+
+  // İleri/geri sarma çubuğu (yalnızca kayıtlı ses dosyasında).
+  double? _dragMs;
+  double _speed = 1.0;
 
   bool _authorizing = false;
   bool _playing = false;
@@ -467,7 +516,7 @@ class _AudioPreviewCardState extends ConsumerState<_AudioPreviewCard> {
     _tts = FlutterTts();
 
     _tts.setStartHandler(() {
-      if (!mounted) return;
+      if (!mounted || _usingFile) return;
 
       setState(() {
         _playing = true;
@@ -476,7 +525,7 @@ class _AudioPreviewCardState extends ConsumerState<_AudioPreviewCard> {
     });
 
     _tts.setCompletionHandler(() {
-      if (!mounted) return;
+      if (!mounted || _usingFile) return;
 
       setState(() {
         _playing = false;
@@ -485,7 +534,7 @@ class _AudioPreviewCardState extends ConsumerState<_AudioPreviewCard> {
     });
 
     _tts.setCancelHandler(() {
-      if (!mounted) return;
+      if (!mounted || _usingFile) return;
 
       setState(() {
         _playing = false;
@@ -494,7 +543,7 @@ class _AudioPreviewCardState extends ConsumerState<_AudioPreviewCard> {
     });
 
     _tts.setPauseHandler(() {
-      if (!mounted) return;
+      if (!mounted || _usingFile) return;
 
       setState(() {
         _playing = false;
@@ -503,7 +552,7 @@ class _AudioPreviewCardState extends ConsumerState<_AudioPreviewCard> {
     });
 
     _tts.setContinueHandler(() {
-      if (!mounted) return;
+      if (!mounted || _usingFile) return;
 
       setState(() {
         _playing = true;
@@ -512,7 +561,7 @@ class _AudioPreviewCardState extends ConsumerState<_AudioPreviewCard> {
     });
 
     _tts.setErrorHandler((message) {
-      if (!mounted) return;
+      if (!mounted || _usingFile) return;
 
       setState(() {
         _playing = false;
@@ -534,12 +583,16 @@ class _AudioPreviewCardState extends ConsumerState<_AudioPreviewCard> {
     await _tts.setPitch(1.0);
   }
 
-  Future<void> _start() async {
+  Future<void> _start({bool personal = false}) async {
     if (_authorizing || _playing || _paused) {
       return;
     }
 
-    if (!widget.topic.hasNarration) {
+    if (!personal && !widget.topic.hasNarration) {
+      return;
+    }
+
+    if (personal && (widget.personalSummary ?? '').trim().isEmpty) {
       return;
     }
 
@@ -554,16 +607,33 @@ class _AudioPreviewCardState extends ConsumerState<_AudioPreviewCard> {
             subjectId: widget.topic.subjectId,
             unitId: widget.topic.unitId,
             topicId: widget.topic.id,
+            personal: personal,
           );
 
       if (!mounted) return;
 
-      await _tts.stop();
+      _personalMode = personal;
+      _activeText = personal
+          ? (authorization.personalText ?? '')
+          : widget.topic.narrationText;
 
-      final result = await _tts.speak(widget.topic.narrationText);
+      if (personal && _activeText.trim().isEmpty) {
+        throw StateError('Notun okunamadı.');
+      }
 
-      if (result != 1) {
-        throw StateError('Ses motoru başlatılamadı.');
+      final fileStarted = personal
+          ? false
+          : await _tryPlayFile(authorization.audioUrl);
+
+      if (!fileStarted) {
+        _usingFile = false;
+        await _tts.stop();
+
+        final result = await _tts.speak(_activeText);
+
+        if (result != 1) {
+          throw StateError('Ses motoru başlatılamadı.');
+        }
       }
 
       if (authorization.creditCost > 0 && mounted) {
@@ -597,8 +667,174 @@ class _AudioPreviewCardState extends ConsumerState<_AudioPreviewCard> {
     }
   }
 
+  Future<bool> _tryPlayFile(String? url) async {
+    if (url == null) return false;
+
+    try {
+      await _tts.stop();
+
+      final player = _player ??= AudioPlayer();
+
+      _playerSub ??= player.playerStateStream.listen((state) {
+        if (!mounted || !_usingFile) return;
+
+        final finished = state.processingState == ProcessingState.completed;
+        final idle = state.processingState == ProcessingState.idle;
+
+        setState(() {
+          if (finished || idle) {
+            _playing = false;
+            _paused = false;
+          } else if (state.playing) {
+            _playing = true;
+            _paused = false;
+          } else {
+            _playing = false;
+            _paused = true;
+          }
+        });
+
+        if (finished) {
+          unawaited(player.stop());
+        }
+      });
+
+      _usingFile = true;
+      _dragMs = null;
+      await player.setUrl(url);
+      await player.setSpeed(_speed);
+      unawaited(player.play());
+
+      return true;
+    } catch (_) {
+      // Bağlantı bozuk/süresi dolmuşsa cihaz sesine düşülür.
+      _usingFile = false;
+      return false;
+    }
+  }
+
+  String _fmt(Duration d) {
+    final m = d.inMinutes.remainder(60).toString().padLeft(2, '0');
+    final sec = d.inSeconds.remainder(60).toString().padLeft(2, '0');
+    return d.inHours > 0 ? '${d.inHours}:$m:$sec' : '$m:$sec';
+  }
+
+  Future<void> _skip(int seconds) async {
+    final player = _player;
+    if (player == null) return;
+
+    final duration = player.duration ?? Duration.zero;
+    var target = player.position + Duration(seconds: seconds);
+
+    if (target < Duration.zero) target = Duration.zero;
+    if (duration > Duration.zero && target > duration) target = duration;
+
+    await player.seek(target);
+  }
+
+  Future<void> _cycleSpeed() async {
+    const speeds = [1.0, 1.25, 1.5, 2.0, 0.75];
+    final next = speeds[(speeds.indexOf(_speed) + 1) % speeds.length];
+
+    await _player?.setSpeed(next);
+
+    if (mounted) setState(() => _speed = next);
+  }
+
+  Widget _seekBar() {
+    final player = _player;
+    if (player == null) return const SizedBox.shrink();
+
+    return StreamBuilder<Duration?>(
+      stream: player.durationStream,
+      builder: (context, durationSnap) {
+        final total = durationSnap.data ?? Duration.zero;
+        final totalMs = total.inMilliseconds.toDouble();
+
+        return StreamBuilder<Duration>(
+          stream: player.positionStream,
+          builder: (context, positionSnap) {
+            final position = positionSnap.data ?? Duration.zero;
+            final maxMs = totalMs > 0 ? totalMs : 1.0;
+            final currentMs = (_dragMs ?? position.inMilliseconds.toDouble())
+                .clamp(0.0, maxMs);
+
+            return Column(
+              children: [
+                SliderTheme(
+                  data: SliderTheme.of(context).copyWith(
+                    trackHeight: 3,
+                    activeTrackColor: _primary,
+                    thumbColor: _primary,
+                    inactiveTrackColor: _primary.withValues(alpha: 0.2),
+                  ),
+                  child: Slider(
+                    min: 0,
+                    max: maxMs,
+                    value: currentMs,
+                    onChanged: totalMs > 0
+                        ? (value) => setState(() => _dragMs = value)
+                        : null,
+                    onChangeEnd: (value) async {
+                      await player.seek(Duration(milliseconds: value.round()));
+                      if (mounted) setState(() => _dragMs = null);
+                    },
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text(
+                        _fmt(Duration(milliseconds: currentMs.round())),
+                        style: const TextStyle(fontSize: 12),
+                      ),
+                      Text(
+                        _fmt(total),
+                        style: const TextStyle(fontSize: 12),
+                      ),
+                    ],
+                  ),
+                ),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    IconButton(
+                      tooltip: '10 saniye geri',
+                      onPressed: () => _skip(-10),
+                      icon: const Icon(Icons.replay_10_rounded),
+                    ),
+                    IconButton(
+                      tooltip: '10 saniye ileri',
+                      onPressed: () => _skip(10),
+                      icon: const Icon(Icons.forward_10_rounded),
+                    ),
+                    TextButton(
+                      onPressed: _cycleSpeed,
+                      child: Text(
+                        _speed == _speed.roundToDouble()
+                            ? '${_speed.toInt()}x'
+                            : '${_speed}x',
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+  }
+
   Future<void> _pause() async {
     if (!_playing) return;
+
+    if (_usingFile) {
+      await _player?.pause();
+      return;
+    }
 
     try {
       final result = await _tts.pause();
@@ -622,6 +858,11 @@ class _AudioPreviewCardState extends ConsumerState<_AudioPreviewCard> {
       return;
     }
 
+    if (_usingFile) {
+      unawaited(_player?.play());
+      return;
+    }
+
     try {
       /*
        * Burada tekrar authorize çağrısı YOK.
@@ -632,7 +873,7 @@ class _AudioPreviewCardState extends ConsumerState<_AudioPreviewCard> {
        * FlutterTts instance'ında yeniden speak()
        * çağrıldığında kalan metinden devam eder.
        */
-      final result = await _tts.speak(widget.topic.narrationText);
+      final result = await _tts.speak(_activeText);
 
       if (result != 1) {
         throw StateError('Sesli özete devam edilemedi.');
@@ -648,7 +889,11 @@ class _AudioPreviewCardState extends ConsumerState<_AudioPreviewCard> {
 
   Future<void> _stop() async {
     try {
-      await _tts.stop();
+      if (_usingFile) {
+        await _player?.stop();
+      } else {
+        await _tts.stop();
+      }
     } finally {
       if (mounted) {
         setState(() {
@@ -695,6 +940,8 @@ class _AudioPreviewCardState extends ConsumerState<_AudioPreviewCard> {
   @override
   void dispose() {
     unawaited(_tts.stop());
+    unawaited(_playerSub?.cancel());
+    unawaited(_player?.dispose());
     super.dispose();
   }
 
@@ -727,7 +974,9 @@ class _AudioPreviewCardState extends ConsumerState<_AudioPreviewCard> {
                 _MetaChip(
                   text: premium
                       ? 'Premium • sınırsız'
-                      : '${widget.topic.audioCreditCost} kredi / dinleme',
+                      : _personalMode
+                      ? '${widget.topic.audioCreditCost} kredi • not değişmedikçe sınırsız'
+                      : '${widget.topic.audioCreditCost} kredi • bir kez, sonra sınırsız',
                 ),
                 if (_authorizing)
                   const SizedBox(
@@ -765,6 +1014,15 @@ class _AudioPreviewCardState extends ConsumerState<_AudioPreviewCard> {
                     icon: const Icon(Icons.play_arrow_rounded),
                     label: const Text('Dinlemeye Başla'),
                   ),
+                if (!_authorizing &&
+                    !_playing &&
+                    !_paused &&
+                    (widget.personalSummary ?? '').trim().isNotEmpty)
+                  OutlinedButton.icon(
+                    onPressed: () => _start(personal: true),
+                    icon: const Icon(Icons.edit_note_rounded),
+                    label: const Text('Notumu Dinle'),
+                  ),
                 if (_playing || _paused)
                   OutlinedButton.icon(
                     onPressed: _stop,
@@ -773,6 +1031,10 @@ class _AudioPreviewCardState extends ConsumerState<_AudioPreviewCard> {
                   ),
               ],
             ),
+            if (_usingFile && (_playing || _paused)) ...[
+              const SizedBox(height: 8),
+              _seekBar(),
+            ],
             if (_paused) ...[
               const SizedBox(height: 10),
               const Text(

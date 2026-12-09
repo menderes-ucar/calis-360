@@ -1037,6 +1037,19 @@ async function fulfillSubscription({
   };
 }
 
+function assertAccountBinding(verification, uid) {
+  // İstemci satın alırken obfuscatedAccountId olarak Firebase uid gönderir.
+  // Alan varsa başka bir hesaba ait satın alma bu hesaba işlenemez.
+  // (Alan yoksa eski sürümlerden gelen satın almalar için izin verilir.)
+  const bound = verification?.obfuscatedExternalAccountId;
+  if (bound && bound !== uid) {
+    throw new GooglePlayBillingError(
+      'permission-denied',
+      'Bu satın alma başka bir hesapla yapılmış.',
+    );
+  }
+}
+
 export async function verifyAndFulfillGooglePlayPurchase({
   uid,
   storeProductId,
@@ -1113,6 +1126,8 @@ export async function verifyAndFulfillGooglePlayPurchase({
         normalizedProductId,
       );
 
+    assertAccountBinding(verification, normalizedUid);
+
     const result =
       await fulfillCredits({
         uid:
@@ -1163,6 +1178,8 @@ export async function verifyAndFulfillGooglePlayPurchase({
         payload,
         normalizedProductId,
       );
+
+    assertAccountBinding(verification, normalizedUid);
 
     const result =
       await fulfillSubscription({

@@ -1,5 +1,8 @@
 import crypto from 'node:crypto';
 
+import { logger } from 'firebase-functions';
+import { getStorage } from 'firebase-admin/storage';
+
 import {
   FieldValue,
   Timestamp,
@@ -18,6 +21,7 @@ import {
 
 const AUDIO_CREDIT_COST = 3;
 const AUDIO_RATE_LIMIT_MS = 3000;
+const PERSONAL_TEXT_MAX = 8000;
 
 function requiredString(
   value,
@@ -198,26 +202,7 @@ async function enforceAudioRateLimit({
   );
 }
 
-export const authorizeAudioLessonHandler =
-  onCall(
-    {
-      region:
-        'europe-west1',
-
-      timeoutSeconds:
-        30,
-
-      memory:
-        '256MiB',
-
-      maxInstances:
-        20,
-
-      concurrency:
-        20,
-    },
-
-    async (request) => {
+async function authorizeAudioCore(request) {
       const uid =
         request.auth?.uid;
 
@@ -252,6 +237,11 @@ export const authorizeAudioLessonHandler =
           'requestId',
         );
 
+      // 'personal': kullanicinin kendi notunu seslendirme (yalnizca cihaz sesi).
+      const personal =
+        request.data?.kind ===
+        'personal';
+
       const db =
         getFirestore();
 
@@ -272,7 +262,9 @@ export const authorizeAudioLessonHandler =
           uid,
           subjectId,
           unitId,
-          topicId,
+          personal
+            ? `p_${topicId}`
+            : topicId,
           requestId,
         );
 
@@ -280,6 +272,71 @@ export const authorizeAudioLessonHandler =
         userRef
           .collection('audio_access')
           .doc(id);
+
+      // Kisisel not: metni sunucu okur; istemcinin gonderdigi metne guvenilmez.
+      let personalText = '';
+      let personalHash = '';
+
+      if (personal) {
+        const noteSnap =
+          await userRef
+            .collection('contentNotes')
+            .doc(
+              `${subjectId}__${unitId}__${topicId}`,
+            )
+            .get();
+
+        personalText =
+          String(
+            noteSnap.data()
+              ?.personalSummary ?? '',
+          ).trim();
+
+        if (!personalText) {
+          throw new HttpsError(
+            'failed-precondition',
+            'Seslendirilecek bir notun yok.',
+          );
+        }
+
+        if (
+          personalText.length >
+          PERSONAL_TEXT_MAX
+        ) {
+          throw new HttpsError(
+            'invalid-argument',
+            'Notun seslendirme için çok uzun.',
+          );
+        }
+
+        personalHash =
+          crypto
+            .createHash('sha256')
+            .update(
+              personalText,
+              'utf8',
+            )
+            .digest('hex')
+            .slice(0, 16);
+      }
+
+      const attach = (result) =>
+        personal
+          ? {
+              ...result,
+              personalText,
+            }
+          : result;
+
+      // Kalici kilit: kullanici + konu (+ kisisel notta metin ozeti) basina tek belge.
+      const unlockRef =
+        userRef
+          .collection('audio_unlocks')
+          .doc(
+            personal
+              ? `p__${subjectId}__${unitId}__${topicId}__${personalHash}`
+              : `${subjectId}__${unitId}__${topicId}`,
+          );
 
       /*
        * Önce aynı requestId'nin replay olup
@@ -295,7 +352,7 @@ export const authorizeAudioLessonHandler =
         const existing =
           existingAccess.data() ?? {};
 
-        return {
+        return attach({
           ok: true,
           replay: true,
 
@@ -311,7 +368,7 @@ export const authorizeAudioLessonHandler =
             Number(
               existing.creditBalance ?? 0,
             ),
-        };
+        });
       }
 
       await enforceAudioRateLimit({
@@ -324,21 +381,25 @@ export const authorizeAudioLessonHandler =
        * işlemi oluşturamasın diye gerçek content
        * belgesini server doğruluyor.
        */
-      const topicSnapshot =
-        await topicRef.get();
+      if (!personal) {
+        const topicSnapshot =
+          await topicRef.get();
 
-      validateTopicForAudio(
-        topicSnapshot,
-      );
+        validateTopicForAudio(
+          topicSnapshot,
+        );
+      }
 
       return db.runTransaction(
         async (tx) => {
           const [
             userSnap,
             accessSnap,
+            unlockSnap,
           ] = await Promise.all([
             tx.get(userRef),
             tx.get(accessRef),
+            tx.get(unlockRef),
           ]);
 
           /*
@@ -350,7 +411,7 @@ export const authorizeAudioLessonHandler =
             const existing =
               accessSnap.data() ?? {};
 
-            return {
+            return attach({
               ok: true,
               replay: true,
 
@@ -370,7 +431,7 @@ export const authorizeAudioLessonHandler =
                     .creditBalance ??
                     0,
                 ),
-            };
+            });
           }
 
           if (!userSnap.exists) {
@@ -393,13 +454,18 @@ export const authorizeAudioLessonHandler =
               userData,
             );
 
+          // Bu konunun kilidi daha once kredi ile acildiysa tekrar kredi kesilmez.
+          const alreadyUnlocked =
+            unlockSnap.exists;
+
           const creditCost =
-            premium
+            premium || alreadyUnlocked
               ? 0
               : AUDIO_CREDIT_COST;
 
           if (
             !premium &&
+            !alreadyUnlocked &&
             balanceBefore <
               AUDIO_CREDIT_COST
           ) {
@@ -467,9 +533,23 @@ export const authorizeAudioLessonHandler =
                   unitId,
                   topicId,
                   requestId,
+                  kind: personal
+                    ? 'personal'
+                    : 'lesson',
                 },
               },
             );
+          }
+
+          if (creditCost > 0) {
+            tx.set(unlockRef, {
+              subjectId,
+              unitId,
+              topicId,
+              unlockedAt:
+                FieldValue.serverTimestamp(),
+              creditCost,
+            });
           }
 
           tx.create(
@@ -490,16 +570,81 @@ export const authorizeAudioLessonHandler =
             },
           );
 
-          return {
+          return attach({
             ok: true,
             replay: false,
             premium,
+            unlocked: alreadyUnlocked,
             creditCost,
 
             creditBalance:
               balanceAfter,
-          };
+          });
         },
       );
-    },
-  );
+}
+
+const AUDIO_URL_TTL_MS = 60 * 60 * 1000;
+const SAFE_ID = /^[A-Za-z0-9_-]{1,128}$/;
+
+/*
+ * Ses dosyaları Storage'da audio/{subjectId}/{unitId}/{topicId}.mp3
+ * yolunda tutulur ve istemciye doğrudan açılmaz. Kredi/premium kontrolü
+ * geçildikten sonra kısa ömürlü imzalı bağlantı verilir. Dosya yoksa ya da
+ * imzalama başarısızsa null döner; istemci cihaz sesine (TTS) düşer.
+ */
+async function resolveAudioUrl({ subjectId, unitId, topicId }) {
+  if (![subjectId, unitId, topicId].every((id) => SAFE_ID.test(id))) {
+    return null;
+  }
+
+  try {
+    const file = getStorage()
+      .bucket()
+      .file(`audio/${subjectId}/${unitId}/${topicId}.mp3`);
+
+    const [exists] = await file.exists();
+    if (!exists) return null;
+
+    const [url] = await file.getSignedUrl({
+      version: 'v4',
+      action: 'read',
+      expires: Date.now() + AUDIO_URL_TTL_MS,
+    });
+
+    return url;
+  } catch (error) {
+    logger.warn('audio signed url failed', {
+      subjectId,
+      unitId,
+      topicId,
+      error: String(error?.message ?? error),
+    });
+    return null;
+  }
+}
+
+export const authorizeAudioLessonHandler = onCall(
+  {
+    region: 'europe-west1',
+    timeoutSeconds: 30,
+    memory: '256MiB',
+    maxInstances: 20,
+    concurrency: 20,
+  },
+  async (request) => {
+    const result = await authorizeAudioCore(request);
+
+    if (request.data?.kind === 'personal') {
+      return { ...result, audioUrl: null };
+    }
+
+    const audioUrl = await resolveAudioUrl({
+      subjectId: String(request.data?.subjectId ?? '').trim(),
+      unitId: String(request.data?.unitId ?? '').trim(),
+      topicId: String(request.data?.topicId ?? '').trim(),
+    });
+
+    return { ...result, audioUrl };
+  },
+);
