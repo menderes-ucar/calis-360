@@ -117,7 +117,7 @@ workflows:
           echo "1.0.0"
 
           echo "Expected Build Number:"
-          echo "23"
+          echo "24"
 
           echo "======================================"
           echo "PUBSPEC VERSION"
@@ -142,13 +142,13 @@ workflows:
           echo "======================================"
 
           echo "Expected CFBundleShortVersionString: 1.0.0"
-          echo "Expected CFBundleVersion: 23"
+          echo "Expected CFBundleVersion: 24"
           echo "Expected Bundle ID: com.menderesucar.calis360"
 
           flutter build ipa \
             --release \
             --build-name=1.0.0 \
-            --build-number=23 \
+            --build-number=24 \
             --export-options-plist=/Users/builder/export_options.plist
 
           echo "======================================"
@@ -268,9 +268,9 @@ workflows:
             exit 1
           fi
 
-          if [ "$BUILD_VERSION" != "23" ]; then
-            echo "ERROR: IPA CFBundleVersion is NOT 23!"
-            echo "Expected: 23"
+          if [ "$BUILD_VERSION" != "24" ]; then
+            echo "ERROR: IPA CFBundleVersion is NOT 242!"
+            echo "Expected:24"
             echo "Actual: $BUILD_VERSION"
             exit 1
           fi
@@ -281,7 +281,7 @@ workflows:
           echo "IPA Bundle ID: $BUNDLE_ID"
           echo "IPA Version: $SHORT_VERSION"
           echo "IPA Build: $BUILD_VERSION"
-          echo "IPA is correctly versioned as 1.0.0 (23)."
+          echo "IPA is correctly versioned as 1.0.0 (24)."
           echo "======================================"
 
     artifacts:
