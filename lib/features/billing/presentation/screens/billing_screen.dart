@@ -225,12 +225,11 @@ class _SubscriptionLegalFooter extends StatelessWidget {
                   _openExternal(context, AppLegalLinks.termsOfUseUrl),
               child: const Text('Kullanım Koşulları'),
             ),
-            if (AppLegalLinks.privacyPolicyUrl.isNotEmpty)
-              TextButton(
-                onPressed: () =>
-                    _openExternal(context, AppLegalLinks.privacyPolicyUrl),
-                child: const Text('Gizlilik Politikası'),
-              ),
+            TextButton(
+              onPressed: () =>
+                  _openExternal(context, AppLegalLinks.privacyPolicyUrl),
+              child: const Text('Gizlilik Politikası'),
+            ),
           ],
         ),
       ],

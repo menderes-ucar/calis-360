@@ -121,6 +121,12 @@ async function appleRequest({
     }
 
     if (!response.ok) {
+      logger.error('Apple Server API error', {
+        baseUrl,
+        status: response.status,
+        appleErrorCode: body?.errorCode ?? null,
+        appleErrorMessage: body?.errorMessage ?? null,
+      });
       const error = new AppleStoreBillingError(
         response.status === 401 || response.status === 403
           ? 'failed-precondition'
@@ -183,6 +189,20 @@ function decodeSignedTransaction(signedTransactionInfo) {
   }
 }
 
+// Secret Manager'a .p8 içeriği tek satır / "\\n" kaçışlı olarak girilmiş olabilir.
+// Bu durumda crypto imzalama hata verir; PEM'i güvenli şekilde normalize eder.
+function normalizePrivateKey(raw) {
+  let key = String(raw ?? '').trim().replace(/^"|"$/g, '').replace(/\\n/g, '\n');
+  if (!key.includes('\n')) {
+    key = key
+      .replace('-----BEGIN PRIVATE KEY-----', '-----BEGIN PRIVATE KEY-----\n')
+      .replace('-----END PRIVATE KEY-----', '\n-----END PRIVATE KEY-----');
+  }
+  return key;
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
 function tokenHash(token) {
   return crypto.createHash('sha256').update(token, 'utf8').digest('hex');
 }
@@ -191,7 +211,7 @@ function purchaseDocId(transactionId) {
   return `apple_${tokenHash(transactionId)}`;
 }
 
-async function getAppleTransaction({ transactionId, issuerId, keyId, privateKey }) {
+async function getAppleTransactionOnce({ transactionId, issuerId, keyId, privateKey }) {
   let productionError = null;
 
   try {
@@ -238,6 +258,30 @@ async function getAppleTransaction({ transactionId, issuerId, keyId, privateKey 
     }
     throw sandboxError;
   }
+}
+
+// Sandbox işlemleri satın alımdan hemen sonra Server API'de görünmeyebilir
+// (404). App Review sandbox'ta test ettiği için kısa aralıklarla yeniden dener.
+async function getAppleTransaction(args) {
+  const delaysMs = [0, 2000, 4000, 7000];
+  let lastError = null;
+  for (const delay of delaysMs) {
+    if (delay > 0) await sleep(delay);
+    try {
+      return await getAppleTransactionOnce(args);
+    } catch (error) {
+      lastError = error;
+      const retryable = error instanceof AppleStoreBillingError &&
+        ['not-found', 'unavailable', 'deadline-exceeded'].includes(error.code);
+      logger.warn('Apple transaction lookup failed', {
+        code: error?.code ?? null,
+        details: error?.details ?? null,
+        retryable,
+      });
+      if (!retryable) throw error;
+    }
+  }
+  throw lastError;
 }
 
 function verifyTransactionPayload({
@@ -552,7 +596,9 @@ export async function verifyAndFulfillApplePurchase({
 
   const issuerId = requiredString(APPLE_ISSUER_ID.value(), 'APPLE_ISSUER_ID', 128);
   const keyId = requiredString(APPLE_KEY_ID.value(), 'APPLE_KEY_ID', 128);
-  const privateKey = requiredString(APPLE_PRIVATE_KEY.value(), 'APPLE_PRIVATE_KEY', 8192);
+  const privateKey = normalizePrivateKey(
+    requiredString(APPLE_PRIVATE_KEY.value(), 'APPLE_PRIVATE_KEY', 8192),
+  );
 
   logger.info('Apple purchase verification started', {
     uid: normalizedUid,
