@@ -68,24 +68,24 @@ class BillingState {
 }
 
 final billingControllerProvider =
-    StateNotifierProvider<BillingController, BillingState>((ref) {
-      final auth = ref.watch(firebaseAuthProvider);
-      final controller = BillingController(
-        ref.watch(billingRepositoryProvider),
-        currentUid: () => auth.currentUser?.uid,
-      );
+StateNotifierProvider<BillingController, BillingState>((ref) {
+  final auth = ref.watch(firebaseAuthProvider);
+  final controller = BillingController(
+    ref.watch(billingRepositoryProvider),
+    currentUid: () => auth.currentUser?.uid,
+  );
 
-      ref.onDispose(controller.dispose);
+  ref.onDispose(controller.dispose);
 
-      return controller;
-    });
+  return controller;
+});
 
 class BillingController extends StateNotifier<BillingState> {
   BillingController(
-    this._repository, {
-    required String? Function() currentUid,
-  }) : _currentUid = currentUid,
-       super(const BillingState()) {
+      this._repository, {
+        required String? Function() currentUid,
+      }) : _currentUid = currentUid,
+        super(const BillingState()) {
     _purchaseSubscription = _repository.purchaseStream.listen(
       _handlePurchaseUpdates,
       onError: (Object error, StackTrace stackTrace) {
@@ -129,9 +129,18 @@ class BillingController extends StateNotifier<BillingState> {
 
       final storeAvailable = await _repository.isStoreAvailable();
 
-      final products = storeAvailable
-          ? await _repository.loadStoreProducts(catalog)
-          : const <BillingStoreProduct>[];
+      // Mağaza ürünleri alınamasa bile üyelik ve kredi bilgisi korunur.
+      var products = const <BillingStoreProduct>[];
+      String? storeError;
+      if (storeAvailable) {
+        try {
+          products = await _repository.loadStoreProducts(catalog);
+        } catch (error) {
+          debugPrint('[BILLING] Store products failed: $error');
+          storeError =
+          'Mağaza paketleri şu anda yüklenemiyor. Lütfen tekrar dene.';
+        }
+      }
 
       state = state.copyWith(
         loading: false,
@@ -139,7 +148,8 @@ class BillingController extends StateNotifier<BillingState> {
         status: status,
         storeAvailable: storeAvailable,
         products: products,
-        clearError: true,
+        error: storeError,
+        clearError: storeError == null,
       );
 
       _flushDeferredPurchases();
@@ -245,13 +255,13 @@ class BillingController extends StateNotifier<BillingState> {
     final snapshots = purchases
         .map(
           (purchase) => BillingPurchaseSnapshot(
-            productId: purchase.productID,
-            status: purchase.status,
-            pendingCompletePurchase: purchase.pendingCompletePurchase,
-            purchaseId: purchase.purchaseID,
-            errorMessage: purchase.error?.message,
-          ),
-        )
+        productId: purchase.productID,
+        status: purchase.status,
+        pendingCompletePurchase: purchase.pendingCompletePurchase,
+        purchaseId: purchase.purchaseID,
+        errorMessage: purchase.error?.message,
+      ),
+    )
         .toList(growable: false);
 
     state = state.copyWith(pendingPurchases: snapshots);
@@ -287,11 +297,11 @@ class BillingController extends StateNotifier<BillingState> {
         return;
 
       case PurchaseStatus.error:
-        // Başarısız StoreKit işlemleri kapatılmazsa kuyrukta kalır.
+      // Başarısız StoreKit işlemleri kapatılmazsa kuyrukta kalır.
         await _finishIfPending(purchase);
         state = state.copyWith(
           error:
-              purchase.error?.message ??
+          purchase.error?.message ??
               'Satın alma sırasında bir hata oluştu.',
           clearMessage: true,
         );
@@ -356,13 +366,13 @@ class BillingController extends StateNotifier<BillingState> {
 
       final result = isApple
           ? await _repository.verifyApplePurchase(
-              storeProductId: purchase.productID,
-              transactionId: verificationId,
-            )
+        storeProductId: purchase.productID,
+        transactionId: verificationId,
+      )
           : await _repository.verifyGooglePlayPurchase(
-              storeProductId: purchase.productID,
-              purchaseToken: verificationId,
-            );
+        storeProductId: purchase.productID,
+        purchaseToken: verificationId,
+      );
 
       final ok = result['ok'] == true;
       final fulfilled = result['fulfilled'] == true;
@@ -383,10 +393,10 @@ class BillingController extends StateNotifier<BillingState> {
       final successMessage = (silent && replay)
           ? null
           : _successMessage(
-              purchase.productID,
-              replay: replay,
-              subscriptionActive: subscriptionActive,
-            );
+        purchase.productID,
+        replay: replay,
+        subscriptionActive: subscriptionActive,
+      );
 
       final returnedBalance = (result['creditBalance'] as num?)?.toInt();
       final currentStatus = state.status;
@@ -414,7 +424,7 @@ class BillingController extends StateNotifier<BillingState> {
         } catch (error) {
           debugPrint(
             '[BILLING] Purchase fulfilled by backend but completePurchase '
-            'failed: $error',
+                'failed: $error',
           );
         }
       }
@@ -431,7 +441,7 @@ class BillingController extends StateNotifier<BillingState> {
       } catch (error) {
         debugPrint(
           '[BILLING] Purchase fulfilled but billing status refresh failed: '
-          '$error',
+              '$error',
         );
       }
     } catch (error) {
@@ -449,10 +459,10 @@ class BillingController extends StateNotifier<BillingState> {
   }
 
   String _successMessage(
-    String storeProductId, {
-    required bool replay,
-    bool subscriptionActive = true,
-  }) {
+      String storeProductId, {
+        required bool replay,
+        bool subscriptionActive = true,
+      }) {
     final catalog = state.catalog;
 
     BillingCatalogProduct? product;

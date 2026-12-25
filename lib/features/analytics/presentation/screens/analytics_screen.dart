@@ -17,9 +17,10 @@ class AnalyticsScreen extends ConsumerWidget {
     final billing = ref.watch(billingControllerProvider);
     final premium = billing.status?.subscription.active == true;
 
-    if (billing.status == null && !billing.loading) {
+    // Hata varken otomatik tekrar deneme yapma (sonsuz döngü olur).
+    if (billing.status == null && !billing.loading && billing.error == null) {
       Future.microtask(
-        () => ref.read(billingControllerProvider.notifier).initialize(),
+            () => ref.read(billingControllerProvider.notifier).initialize(),
       );
     }
 
@@ -27,6 +28,17 @@ class AnalyticsScreen extends ConsumerWidget {
       return Scaffold(
         appBar: AppBar(title: const Text('Analiz Merkezi')),
         body: const Center(child: CircularProgressIndicator()),
+      );
+    }
+
+    if (billing.status == null && billing.error != null) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('Analiz Merkezi')),
+        body: _ErrorView(
+          message: billing.error!,
+          onRetry: () =>
+              ref.read(billingControllerProvider.notifier).initialize(),
+        ),
       );
     }
 
@@ -113,25 +125,25 @@ class _PremiumAnalyticsGate extends StatelessWidget {
                 icon: Icons.track_changes_rounded,
                 title: 'Konu hakimiyet haritası',
                 text:
-                    'Hangi konunun güçlü, zayıf veya kritik olduğunu veri güveniyle birlikte gör.',
+                'Hangi konunun güçlü, zayıf veya kritik olduğunu veri güveniyle birlikte gör.',
               ),
               const _GateBenefit(
                 icon: Icons.trending_up_rounded,
                 title: 'Sınav ve ders trendleri',
                 text:
-                    'Net değişimini, ders bazlı yükseliş ve düşüşleri karşılaştır.',
+                'Net değişimini, ders bazlı yükseliş ve düşüşleri karşılaştır.',
               ),
               const _GateBenefit(
                 icon: Icons.error_outline_rounded,
                 title: 'Yanlış ve AI yardım sinyalleri',
                 text:
-                    'Tekrarlanan yanlışları ve sık AI yardımı alınan konuları önceliklendir.',
+                'Tekrarlanan yanlışları ve sık AI yardımı alınan konuları önceliklendir.',
               ),
               const _GateBenefit(
                 icon: Icons.auto_awesome_rounded,
                 title: 'Kişisel çalışma önerileri',
                 text:
-                    'Hedef, çalışma ve performans verilerine göre neye odaklanacağını gör.',
+                'Hedef, çalışma ve performans verilerine göre neye odaklanacağını gör.',
               ),
               const SizedBox(height: 10),
               SizedBox(
@@ -509,7 +521,7 @@ class _PremiumSummaryStrip extends StatelessWidget {
                         ? 'Belirgin düşüş yok'
                         : '$declining derste düşüş',
                     detail:
-                        '${report.topics.where((e) => e.recentDifficultQuestionCount > 0).length} konuda son 14 günde zorlanma kaydı var.',
+                    '${report.topics.where((e) => e.recentDifficultQuestionCount > 0).length} konuda son 14 günde zorlanma kaydı var.',
                   ),
                 ),
               ],
@@ -938,8 +950,8 @@ class _TrendPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _TrendPainter oldDelegate) =>
       oldDelegate.points != points ||
-      oldDelegate.lineColor != lineColor ||
-      oldDelegate.gridColor != gridColor;
+          oldDelegate.lineColor != lineColor ||
+          oldDelegate.gridColor != gridColor;
 }
 
 class _SubjectCard extends StatelessWidget {
@@ -981,7 +993,7 @@ class _SubjectCard extends StatelessWidget {
                   ),
                   Text(
                     '${item.difficultQuestionCount} zor soru'
-                    '${item.studyCompletionRate == null ? '' : ' • Plan %${(item.studyCompletionRate! * 100).round()}'}',
+                        '${item.studyCompletionRate == null ? '' : ' • Plan %${(item.studyCompletionRate! * 100).round()}'}',
                     style: Theme.of(context).textTheme.bodySmall,
                   ),
                 ],
@@ -1094,7 +1106,7 @@ class _TopicCard extends StatelessWidget {
                     ),
                     label: Text(
                       'Konu trendi ${item.examSuccessDelta! >= 0 ? '+' : ''}'
-                      '${item.examSuccessDelta!.toStringAsFixed(1)} puan',
+                          '${item.examSuccessDelta!.toStringAsFixed(1)} puan',
                     ),
                   ),
                 Chip(label: Text('Güven %${item.masteryConfidence}')),
