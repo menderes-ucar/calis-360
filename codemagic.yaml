@@ -114,7 +114,7 @@ workflows:
           echo "com.menderesucar.calis360"
 
           echo "Expected Marketing Version:"
-          echo "1.0.0"
+          echo "1.0.1"
 
           echo "Expected Build Number:"
           echo "26"
