@@ -7,6 +7,9 @@ workflows:
     environment:
       groups:
         - "ON"
+      vars:
+        APP_VERSION: "1.0.1"   # yeni sürümde sadece bu iki satırı değiştir
+        APP_BUILD: "27"
       flutter: stable
       xcode: latest
       cocoapods: default
@@ -114,10 +117,10 @@ workflows:
           echo "com.menderesucar.calis360"
 
           echo "Expected Marketing Version:"
-          echo "1.0.1"
+          echo "$APP_VERSION"
 
           echo "Expected Build Number:"
-          echo "26"
+          echo "$APP_BUILD"
 
           echo "======================================"
           echo "PUBSPEC VERSION"
@@ -141,14 +144,14 @@ workflows:
           echo "BUILDING IOS IPA"
           echo "======================================"
 
-          echo "Expected CFBundleShortVersionString: 1.0.0"
-          echo "Expected CFBundleVersion: 26"
+          echo "Expected CFBundleShortVersionString: $APP_VERSION"
+          echo "Expected CFBundleVersion: $APP_BUILD"
           echo "Expected Bundle ID: com.menderesucar.calis360"
 
           flutter build ipa \
             --release \
-            --build-name=1.0.0 \
-            --build-number=26 \
+            --build-name="$APP_VERSION" \
+            --build-number="$APP_BUILD" \
             --export-options-plist=/Users/builder/export_options.plist
 
           echo "======================================"
@@ -261,16 +264,16 @@ workflows:
             exit 1
           fi
 
-          if [ "$SHORT_VERSION" != "1.0.0" ]; then
+          if [ "$SHORT_VERSION" != "$APP_VERSION" ]; then
             echo "ERROR: Wrong marketing version!"
-            echo "Expected: 1.0.0"
+            echo "Expected: $APP_VERSION"
             echo "Actual: $SHORT_VERSION"
             exit 1
           fi
 
-          if [ "$BUILD_VERSION" != "26" ]; then
-            echo "ERROR: IPA CFBundleVersion is NOT 242!"
-            echo "Expected:26"
+          if [ "$BUILD_VERSION" != "$APP_BUILD" ]; then
+            echo "ERROR: Wrong build number!"
+            echo "Expected: $APP_BUILD"
             echo "Actual: $BUILD_VERSION"
             exit 1
           fi
@@ -281,7 +284,7 @@ workflows:
           echo "IPA Bundle ID: $BUNDLE_ID"
           echo "IPA Version: $SHORT_VERSION"
           echo "IPA Build: $BUILD_VERSION"
-          echo "IPA is correctly versioned as 1.0.0 (26)."
+          echo "IPA is correctly versioned as $APP_VERSION ($APP_BUILD)."
           echo "======================================"
 
     artifacts:
